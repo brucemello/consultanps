@@ -58,6 +58,14 @@
     </div>
   </div>
 
+
+  <div class="card" id="i-cardBase">
+    <div class="card-head">
+      <h2>Qualidade da base</h2>
+      <button class="btn btn-light" id="i-btnVerificar">Verificar duplicados</button>
+    </div>
+    <div id="i-baseMsg" class="base-msg">Confere se algum registro do Fluig foi gravado mais de uma vez (por exemplo, com o horário deslocado).</div>
+  </div>
 </div>
 </section>
 <style>
@@ -124,6 +132,8 @@
 #v-imp .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 #v-imp .spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: v-imp-spin .8s linear infinite; }
 @keyframes v-imp-spin { to { transform: rotate(360deg); } }
+#v-imp .base-msg { font-size: 13px; color: var(--muted); line-height: 1.5; }
+#v-imp .base-msg .alert { margin: 8px 0 0; }
 #v-imp .hidden { display: none !important; }
 @media (max-width: 720px) {#v-imp .hero { flex-direction: column; align-items: flex-start; }
 #v-imp .steps, #v-imp .stats { grid-template-columns: 1fr 1fr; }
@@ -182,7 +192,7 @@
       try {
         const wb = csv
           ? XLSX.read(e.target.result, { type: 'string', raw: true })
-          : XLSX.read(new Uint8Array(e.target.result), { type: 'array', cellDates: true });
+          : XLSX.read(new Uint8Array(e.target.result), { type: 'array' }); // datas chegam como serial do Excel (hora exata, sem desvio de fuso)
         const ws = wb.Sheets[wb.SheetNames[0]];
         let rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
         // o cabeçalho pode não estar na 1ª linha (títulos do Power BI)
@@ -207,7 +217,7 @@
   function parseData(v) {
     const m = String(v).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
-    if (typeof v === 'number') return new Date(Math.round((v - 25569) * 864e5));
+    if (typeof v === 'number') { const u = new Date(Math.round((v - 25569) * 86400) * 1000); return new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate()); }
     const d = new Date(v); return isNaN(d) ? null : d;
   }
 
@@ -295,7 +305,32 @@
     $('btnImportar').classList.remove('hidden'); setStep(1);
   }
 
-  PAINEL.modulos.imp = { mostrar() { if ($('btnImportar').classList.contains('hidden')) reset(); } };
+  function verificarBase() {
+    const b = $('btnVerificar'); b.disabled = true; b.textContent = 'Verificando…';
+    google.script.run.withSuccessHandler(r => {
+      b.disabled = false; b.textContent = 'Verificar duplicados';
+      if (!r.duplicados) { $('baseMsg').innerHTML = `<div class="alert ok">✅ Nenhum duplicado em ${r.total.toLocaleString('pt-BR')} registros.</div>`; return; }
+      const mods = Object.keys(r.porModulo).map(m => `${m}: ${r.porModulo[m].toLocaleString('pt-BR')}`).join(' · ');
+      $('baseMsg').innerHTML = `<div class="alert warn">⚠️ <span><b>${r.duplicados.toLocaleString('pt-BR')}</b> registros duplicados em ${r.total.toLocaleString('pt-BR')} (${mods}). Eles inflam abordagens, respostas e alteram o NPS.</span></div>
+        <div class="actions"><button class="btn btn-primary" id="i-btnLimpar">Remover duplicados (cria backup)</button></div>`;
+      $('btnLimpar').onclick = limparBase;
+    }).withFailureHandler(e => { b.disabled = false; b.textContent = 'Verificar duplicados'; $('baseMsg').innerHTML = `<div class="alert err">❌ ${e.message}</div>`; }).analisarDuplicados();
+  }
+  function limparBase() {
+    if (!confirm('Remover os registros duplicados da Base Histórica?\n\nAntes, a base atual é copiada para uma aba de backup oculta.')) return;
+    const b = $('btnLimpar'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> Removendo e recalculando…';
+    google.script.run.withSuccessHandler(r => {
+      $('baseMsg').innerHTML = `<div class="alert ${r.success ? 'ok' : 'err'}">${r.success ? '✅' : '❌'} ${r.message}</div>`;
+      if (r.success && r.removidos) {
+        PAINEL.modulos.dash && PAINEL.modulos.dash.recarregar();
+        PAINEL.modulos.env && PAINEL.modulos.env.invalidar();
+        PAINEL.modulos.auto && PAINEL.modulos.auto.invalidar();
+      }
+    }).withFailureHandler(e => { $('baseMsg').innerHTML = `<div class="alert err">❌ ${e.message}</div>`; }).removerDuplicadosBase();
+  }
+  $('btnVerificar').addEventListener('click', verificarBase);
+
+  PAINEL.modulos.imp = { mostrar(o) { if ($('btnImportar').classList.contains('hidden')) reset(); if (o && o.verificarBase) { verificarBase(); setTimeout(() => $('cardBase').scrollIntoView({ behavior: 'smooth' }), 100); } } };
 
   function setStep(n) {
     [1, 2, 3].forEach(i => {

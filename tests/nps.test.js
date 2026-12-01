@@ -53,11 +53,11 @@ t('monta linhas da base, classifica e ignora duplicados', () => {
   const r = run(`montarLinhasBase_([
     ['Data da Resposta','Status','País','Nome do Produto','Nota','Tipo do Cliente','Razão Social','Comentário'],
     ['10/02/2026 09:00:00','Respondido','BR','SIGAFIS','10','Externo','ACME','Top demais'],
-    ['10/02/2026 09:00:00','Respondido','BR','SIGAFIS','10','Externo','ACME','repetido'],
+    ['10/02/2026 09:00:00','Respondido','BR','SIGAFIS','10','Externo','ACME','Top demais'],
     ['11/02/2026 10:00:00','Respondido','BR','SIGAFIS','7,0','Externo','BETA',''],
     ['12/02/2026 10:00:00','Respondido','BR','SIGAFIS','3','Externo','GAMA','Sistema lento e travando'],
     ['13/02/2026 10:00:00','Cancelado','BR','SIGAFIS','','Externo','DELTA','']
-  ], new Set())`);
+  ])`);
   assert.strictEqual(r.linhas.length, 4);
   assert.strictEqual(r.duplicados, 1);
   assert.deepStrictEqual(r.linhas.map(l => l[13]), ['Promotor', 'Neutro', 'Detrator', '']);
@@ -90,6 +90,44 @@ t('1º dia útil pula fim de semana e feriados nacionais', () => {
   assert.strictEqual(f('2026, 11'), '2026-12-01');
   assert.strictEqual(run('fmtDia_(pascoa_(2026))'), '2026-04-05');
   assert.strictEqual(run('feriadosNacionais_(2026).has("2026-02-17")'), true); // carnaval
+});
+
+t('duplicidade: mesmo registro com horário deslocado em horas (ou 1 s) é reconhecido', () => {
+  // casos reais da base: 17:11:52 (importação antiga, +4h) e 13:11:51 (importação nova)
+  const L = (data, razao, status, nota, com) => [data, status, 'BR', 'Protheus', 'SIGAFIS', '', '', nota, '', 'Externo', razao, com || '', '', '', ''];
+  const dups = run(`encontrarDuplicados_([
+    ${JSON.stringify(L('31/07/2026 17:11:52', 'GUARAVES', 'Cancelado', ''))},
+    ${JSON.stringify(L('27/03/2026 23:44:40', 'GUARAVES', 'Cancelado', ''))},
+    ${JSON.stringify(L('15/02/2026 15:00:00', 'ACME', 'Respondido', 3, 'Sistema lento'))},
+    ${JSON.stringify(L('31/07/2026 13:11:51', 'GUARAVES', 'Cancelado', ''))},
+    ${JSON.stringify(L('27/03/2026 18:44:40', 'GUARAVES', 'Cancelado', ''))},
+    ${JSON.stringify(L('15/02/2026 15:00:01', 'ACME', 'Respondido', 3, 'Sistema lento'))},
+    ${JSON.stringify(L('15/02/2026 16:30:00', 'ACME', 'Respondido', 3, 'Sistema lento'))},
+    ${JSON.stringify(L('15/02/2026 15:00:00', 'ACME', 'Respondido', 9, 'Sistema lento'))}
+  ])`);
+  // remove os 3 primeiros (versões antigas); 16:30 (1h30 depois) e nota diferente são registros distintos
+  assert.deepStrictEqual(dups, [0, 1, 2]);
+  assert.strictEqual(run('mesmoHorario_(0, 4*3600e3 - 1000)'), true);
+  assert.strictEqual(run('mesmoHorario_(0, 7*3600e3)'), false);
+  assert.strictEqual(run('mesmoHorario_(0, 90*60e3)'), false);
+});
+
+t('importação não regrava registro já existente com horário deslocado', () => {
+  vm.runInContext(`var IDX = novoIndiceDuplicidade_();
+    var k0 = chaveDeLinhaBase_(['31/07/2026 17:11:52', 'Cancelado', 'BR', 'Protheus', 'SIGAFIS', '', '', '', '', 'Externo', 'GUARAVES', '', '', '', '']);
+    IDX.add(k0.chave, k0.t);`, ctx);
+  const r = run(`montarLinhasBase_([
+    ['Data da Resposta','Status','País','Nome do Produto','Nota','Tipo do Cliente','Razão Social','Comentário'],
+    ['31/07/2026 13:11:51','Cancelado','BR','SIGAFIS','','Externo','GUARAVES',''],
+    ['01/08/2026 10:00:00','Cancelado','BR','SIGAFIS','','Externo','GUARAVES','']
+  ], IDX)`);
+  assert.strictEqual(r.duplicados, 1);
+  assert.strictEqual(r.linhas.length, 1);
+});
+
+t('serial do Excel vira a hora exata (arredonda ao segundo)', () => {
+  const d = run('parseData_(46234.549907407)'); // 31/07/2026 13:11:52 com ruído de ponto flutuante
+  assert.deepStrictEqual([d.getDate(), d.getMonth(), d.getHours(), d.getMinutes(), d.getSeconds()], [31, 6, 13, 11, 52]);
 });
 
 console.log(`nps.test.js: ${ok} testes ok`);

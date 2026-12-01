@@ -215,7 +215,7 @@ function parseData_(v) {
   if (v === '' || v === null || v === undefined) return null;
   if (Object.prototype.toString.call(v) === '[object Date]') return isNaN(v.getTime()) ? null : v;
   if (typeof v === 'number') {
-    const ms = Math.round((v - 25569) * 864e5);
+    const ms = Math.round((v - 25569) * 86400) * 1000; // arredonda ao segundo
     const utc = new Date(ms);
     return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate(), utc.getUTCHours(), utc.getUTCMinutes(), utc.getUTCSeconds());
   }
@@ -232,6 +232,53 @@ function parseNota_(v) {
   if (v === '' || v === null || v === undefined) return '';
   const n = Number(String(v).replace(',', '.').trim());
   return isNaN(n) ? '' : n;
+}
+
+// ------------------------------------------------------------
+// DUPLICIDADE
+// ------------------------------------------------------------
+// O mesmo registro do Fluig pode chegar com o horário deslocado em horas inteiras
+// (importações antigas converteram o arquivo num fuso com horário de verão: +4h/+5h)
+// ou com 1 segundo de diferença. Por isso a chave não usa a hora: usa cliente, status,
+// nota, módulo e comentário; e dois horários contam como o mesmo registro quando a
+// diferença é de até 6h e "redonda" em horas (tolerância de 5 s).
+
+function chaveDuplicidade_(razao, status, nota, modulo, comentario) {
+  return [String(razao || '').trim().toLowerCase(), String(status || '').trim(), String(nota == null ? '' : nota).trim(),
+    String(modulo || '').trim().toUpperCase(), String(comentario || '').toLowerCase().replace(/\s+/g, ' ').trim()].join('|');
+}
+
+function mesmoHorario_(t1, t2) {
+  const d = Math.abs(t1 - t2) / 1000;
+  if (d > 6 * 3600) return false;
+  const resto = d % 3600;
+  return Math.min(resto, 3600 - resto) <= 5;
+}
+
+/** Índice { chave: [timestamps] } com helpers para checar/registrar. */
+function novoIndiceDuplicidade_() {
+  const mapa = {};
+  return {
+    existe(chave, t) { return (mapa[chave] || []).some(x => mesmoHorario_(x, t)); },
+    add(chave, t) { (mapa[chave] = mapa[chave] || []).push(t); }
+  };
+}
+
+/** Linha da Base_Historica (array de 15 colunas) → chave + timestamp. */
+function chaveDeLinhaBase_(r) {
+  const d = Object.prototype.toString.call(r[0]) === '[object Date]' ? r[0] : parseData_(r[0]);
+  return { chave: chaveDuplicidade_(r[10], r[1], r[7], r[4], r[11]), t: d && !isNaN(d.getTime()) ? d.getTime() : 0 };
+}
+
+/** Índices (posição em `linhas`) das linhas duplicadas; mantém a versão mais recente (mais abaixo na base). */
+function encontrarDuplicados_(linhas) {
+  const idx = novoIndiceDuplicidade_(), dup = [];
+  for (let i = linhas.length - 1; i >= 0; i--) {
+    if (!linhas[i][0] && !linhas[i][1]) continue;
+    const k = chaveDeLinhaBase_(linhas[i]);
+    if (idx.existe(k.chave, k.t)) dup.push(i); else idx.add(k.chave, k.t);
+  }
+  return dup.reverse();
 }
 
 /** Encontra o índice de cada coluna conhecida a partir do cabeçalho do arquivo. */
@@ -341,15 +388,11 @@ function consolidarBaseHistorica(dados) {
     baseSheet.getRange(1, 5).setValue('Módulo / Produto');
   }
 
-  const dadosExistentes = baseSheet.getLastRow() > 1 ? baseSheet.getRange(2, 1, baseSheet.getLastRow() - 1, 11).getValues() : [];
-  const chavesExistentes = new Set();
-  dadosExistentes.forEach(row => {
-    const dt = row[0] ? new Date(row[0]).getTime() : '';
-    const razao = String(row[10] || '').trim().toLowerCase();
-    if (dt || razao) chavesExistentes.add(`${dt}_${razao}`);
-  });
+  const dadosExistentes = baseSheet.getLastRow() > 1 ? baseSheet.getRange(2, 1, baseSheet.getLastRow() - 1, CABECALHOS_BASE.length).getValues() : [];
+  const indice = novoIndiceDuplicidade_();
+  dadosExistentes.forEach(row => { if (row[0] || row[1]) { const k = chaveDeLinhaBase_(row); indice.add(k.chave, k.t); } });
 
-  const { linhas, duplicados } = montarLinhasBase_(dados, chavesExistentes);
+  const { linhas, duplicados } = montarLinhasBase_(dados, indice);
 
   if (linhas.length > 0) {
     const lastRow = baseSheet.getLastRow();
@@ -362,7 +405,8 @@ function consolidarBaseHistorica(dados) {
 }
 
 /** Converte a matriz do arquivo em linhas da Base_Historica, ignorando as já existentes. */
-function montarLinhasBase_(dados, chavesExistentes) {
+function montarLinhasBase_(dados, indice) {
+  indice = indice || novoIndiceDuplicidade_();
   const idx = mapearColunas_(dados[0]);
   const v = (row, chave) => (idx[chave] !== -1 && row[idx[chave]] != null) ? row[idx[chave]] : '';
   const linhas = [];
@@ -374,13 +418,14 @@ function montarLinhasBase_(dados, chavesExistentes) {
 
     const dataResp = parseData_(v(row, 'data'));
     const razaoSocial = String(v(row, 'razao')).trim();
-    const chave = `${dataResp ? dataResp.getTime() : ''}_${razaoSocial.toLowerCase()}`;
-    if (chavesExistentes.has(chave)) { duplicados++; continue; }
-    chavesExistentes.add(chave);
-
     const status = String(v(row, 'status')).trim();
     const nota = parseNota_(v(row, 'nota'));
     const modulo = String(v(row, 'modulo')).trim() || 'SIGAFIS';
+
+    const chave = chaveDuplicidade_(razaoSocial, status, nota, modulo, v(row, 'comentario'));
+    const t = dataResp ? dataResp.getTime() : 0;
+    if (indice.existe(chave, t)) { duplicados++; continue; }
+    indice.add(chave, t);
 
     linhas.push([
       dataResp || '', status, v(row, 'pais'), v(row, 'linha'), modulo,
@@ -393,6 +438,55 @@ function montarLinhasBase_(dados, chavesExistentes) {
   return { linhas: linhas, duplicados: duplicados };
 }
 
+// ------------------------------------------------------------
+// LIMPEZA DE DUPLICADOS (com backup)
+// ------------------------------------------------------------
+
+function lerBase_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Base_Historica');
+  if (!sh || sh.getLastRow() < 2) return { sh: sh, linhas: [] };
+  return { sh: sh, linhas: sh.getRange(2, 1, sh.getLastRow() - 1, CABECALHOS_BASE.length).getValues() };
+}
+
+/** Quantos duplicados a base tem (e de quais módulos). */
+function analisarDuplicados() {
+  exigirDono_();
+  const { linhas } = lerBase_();
+  const dup = encontrarDuplicados_(linhas);
+  const porModulo = {};
+  dup.forEach(i => { const m = String(linhas[i][4] || '—'); porModulo[m] = (porModulo[m] || 0) + 1; });
+  return { total: linhas.length, duplicados: dup.length, porModulo: porModulo };
+}
+
+/** Copia a Base_Historica para uma aba de backup e regrava sem os duplicados. */
+function removerDuplicadosBase() {
+  exigirDono_();
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(30000)) return { success: false, message: 'Outra operação em andamento na base. Tente de novo.' };
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const { sh, linhas } = lerBase_();
+    const dup = new Set(encontrarDuplicados_(linhas));
+    if (!dup.size) return { success: true, removidos: 0, message: 'Nenhum duplicado encontrado.' };
+
+    const nomeBackup = 'Backup_Base_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd_HHmm');
+    sh.copyTo(ss).setName(nomeBackup).hideSheet();
+
+    const manter = linhas.filter((_, i) => !dup.has(i));
+    sh.getRange(2, 1, linhas.length, CABECALHOS_BASE.length).clearContent();
+    if (manter.length) {
+      sh.getRange(2, 1, manter.length, CABECALHOS_BASE.length).setValues(manter);
+      sh.getRange(2, 1, manter.length, 1).setNumberFormat('dd/mm/yyyy hh:mm:ss');
+      sh.getRange(2, 13, manter.length, 1).setNumberFormat('mmm/yyyy');
+    }
+    gerarAnaliseEGraficos();
+    return { success: true, removidos: dup.size, backup: nomeBackup,
+      message: `${dup.size} registros duplicados removidos. Backup da base anterior na aba oculta "${nomeBackup}".` };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 // ============================================================
 // DADOS DO DASHBOARD
 // ============================================================
@@ -402,9 +496,11 @@ function getDadosDashboard() {
   const base = ss.getSheetByName('Base_Historica');
   const tz = Session.getScriptTimeZone();
   const linhas = [];
+  let duplicados = 0;
 
   if (base && base.getLastRow() > 1) {
     const data = base.getRange(2, 1, base.getLastRow() - 1, CABECALHOS_BASE.length).getValues();
+    duplicados = encontrarDuplicados_(data).length;
     data.forEach(r => {
       const d = r[0] instanceof Date ? r[0] : parseData_(r[0]);
       if (!d) return;
@@ -438,7 +534,7 @@ function getDadosDashboard() {
   let ultima = null;
   try { ultima = JSON.parse(PropertiesService.getDocumentProperties().getProperty('ULTIMA_IMPORTACAO') || 'null'); } catch (e) { ultima = null; }
 
-  return JSON.stringify({ linhas: linhas, plano: plano, acoes: acoes, ultimaImportacao: ultima, geradoEm: new Date().toISOString() });
+  return JSON.stringify({ linhas: linhas, plano: plano, acoes: acoes, ultimaImportacao: ultima, duplicados: duplicados, geradoEm: new Date().toISOString() });
 }
 
 // 2. RECONSTRÓI A ABA ANALISE_QUALI COM O MESMO NOME DE COLUNA ("Módulo / Produto")

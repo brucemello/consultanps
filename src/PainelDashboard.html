@@ -18,6 +18,10 @@
 </header>
 
 <main>
+  <div class="dupbar hidden" id="d-dupbar">
+    <span>⚠️ <b id="d-dupN"></b> registros duplicados na base — os números abaixo estão inflados.</span>
+    <button class="dupbtn" id="d-dupBtn">Corrigir agora</button>
+  </div>
   <div class="filterbar">
     <div class="fld"><label>Módulo / Produto</label><select id="d-fMod"></select></div>
     <div class="fld"><label>De</label><select id="d-fDe"></select></div>
@@ -145,6 +149,8 @@
            border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.08); color: #fff; cursor: pointer; font-family: inherit; }
 #v-dash .btn:hover { background: rgba(255,255,255,.18); }
 #v-dash main { max-width: 1360px; margin: -46px auto 40px; padding: 0 28px; }
+#v-dash .dupbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: #fff7e6; color: #92400e; border: 1px solid #fcd34d; border-radius: 12px; padding: 10px 14px; margin-bottom: 10px; font-size: 13.5px; position: relative; z-index: 6; }
+#v-dash .dupbtn { background: #b45309; color: #fff; border: none; border-radius: 9px; padding: 8px 12px; font-weight: 700; font-family: inherit; cursor: pointer; }
 #v-dash .filterbar { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
                  box-shadow: 0 6px 20px -12px rgba(15,23,42,.25); position: sticky; top: 8px; z-index: 5; }
 #v-dash .fld { display: flex; flex-direction: column; gap: 4px; min-width: 140px; }
@@ -274,10 +280,16 @@
     $('loading').classList.remove('hidden');
     $('loading').innerHTML = '<div class="box"><div class="spin"></div>Carregando dados do NPS…</div>';
     google.script.run
-      .withSuccessHandler(json => { DB = preparar(JSON.parse(json)); iniciarFiltros(); render(); $('loading').classList.add('hidden'); PAINEL.ultimaImportacao(DB.ultima); })
+      .withSuccessHandler(json => {
+        DB = preparar(JSON.parse(json)); iniciarFiltros(); render(); $('loading').classList.add('hidden'); PAINEL.ultimaImportacao(DB.ultima);
+        $('dupbar').classList.toggle('hidden', !DB.duplicados);
+        $('dupN').textContent = DB.duplicados.toLocaleString('pt-BR');
+        $('dupBtn').classList.toggle('hidden', !!CTX.leitura);
+      })
       .withFailureHandler(err => { $('loading').innerHTML = `<div class="box">Não foi possível carregar os dados.<br><span class="muted">${esc(err.message)}</span></div>`; })
       .getDadosDashboard();
   }
+  $('dupBtn').addEventListener('click', () => PAINEL.ir('imp', { verificarBase: true }));
   PAINEL.modulos.dash = { recarregar: carregarDados, mostrar() { Object.values(charts).forEach(c => c.resize()); } };
   carregarDados();
 
@@ -287,7 +299,7 @@
       nota: r[5], cl: r[6], razao: r[7], com: r[8], pil: r[9]
     }));
     const plano = raw.plano.map(p => ({ id: p[0], mes: p[1], mod: p[2], causa: p[3], area: p[4], acao: p[5], prazo: p[6], status: p[7] }));
-    return { linhas, plano, ultima: raw.ultimaImportacao };
+    return { linhas, plano, ultima: raw.ultimaImportacao, duplicados: raw.duplicados || 0 };
   }
 
   // ---------- filtros ----------
