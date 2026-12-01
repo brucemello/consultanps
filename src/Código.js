@@ -276,6 +276,7 @@ function encontrarDuplicados_(linhas) {
   for (let i = linhas.length - 1; i >= 0; i--) {
     if (!linhas[i][0] && !linhas[i][1]) continue;
     const k = chaveDeLinhaBase_(linhas[i]);
+    if (!k.t) continue; // sem data: não dá para comparar horário
     if (idx.existe(k.chave, k.t)) dup.push(i); else idx.add(k.chave, k.t);
   }
   return dup.reverse();
@@ -448,17 +449,24 @@ function lerBase_() {
   return { sh: sh, linhas: sh.getRange(2, 1, sh.getLastRow() - 1, CABECALHOS_BASE.length).getValues() };
 }
 
-/** Quantos duplicados a base tem (e de quais módulos). */
-function analisarDuplicados() {
-  exigirDono_();
-  const { linhas } = lerBase_();
-  const dup = encontrarDuplicados_(linhas);
-  const porModulo = {};
-  dup.forEach(i => { const m = String(linhas[i][4] || '—'); porModulo[m] = (porModulo[m] || 0) + 1; });
-  return { total: linhas.length, duplicados: dup.length, porModulo: porModulo };
+/** Agrupa índices (0-based, ordenados) em faixas contíguas [inicio, qtd]. */
+function faixasContiguas_(indices) {
+  const out = [];
+  indices.slice().sort((a, b) => a - b).forEach(i => {
+    const u = out[out.length - 1];
+    if (u && u[0] + u[1] === i) u[1]++; else out.push([i, 1]);
+  });
+  return out;
 }
 
-/** Copia a Base_Historica para uma aba de backup e regrava sem os duplicados. */
+function contarComData_(linhas) {
+  return linhas.filter(r => { const d = Object.prototype.toString.call(r[0]) === '[object Date]' ? r[0] : parseData_(r[0]); return d && !isNaN(d.getTime()); }).length;
+}
+
+/**
+ * Remove os duplicados SEM regravar a base: faz backup, apaga só as linhas duplicadas
+ * (deleteRows, de baixo para cima) e confere o resultado. Se algo não bater, restaura o backup.
+ */
 function removerDuplicadosBase() {
   exigirDono_();
   const lock = LockService.getDocumentLock();
@@ -466,25 +474,88 @@ function removerDuplicadosBase() {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const { sh, linhas } = lerBase_();
-    const dup = new Set(encontrarDuplicados_(linhas));
-    if (!dup.size) return { success: true, removidos: 0, message: 'Nenhum duplicado encontrado.' };
+    const dup = encontrarDuplicados_(linhas);
+    if (!dup.length) return { success: true, removidos: 0, message: 'Nenhum duplicado encontrado.' };
 
-    const nomeBackup = 'Backup_Base_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd_HHmm');
+    const antesTotal = linhas.length, antesComData = contarComData_(linhas);
+    const dupComData = contarComData_(dup.map(i => linhas[i]));
+
+    const nomeBackup = 'Backup_Base_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd_HHmmss');
     sh.copyTo(ss).setName(nomeBackup).hideSheet();
 
-    const manter = linhas.filter((_, i) => !dup.has(i));
-    sh.getRange(2, 1, linhas.length, CABECALHOS_BASE.length).clearContent();
-    if (manter.length) {
-      sh.getRange(2, 1, manter.length, CABECALHOS_BASE.length).setValues(manter);
-      sh.getRange(2, 1, manter.length, 1).setNumberFormat('dd/mm/yyyy hh:mm:ss');
-      sh.getRange(2, 13, manter.length, 1).setNumberFormat('mmm/yyyy');
+    faixasContiguas_(dup).reverse().forEach(([ini, qtd]) => sh.deleteRows(ini + 2, qtd));
+    SpreadsheetApp.flush();
+
+    // conferência: total e linhas com data têm de cair exatamente o que foi removido
+    const depois = lerBase_().linhas;
+    const okTotal = depois.length === antesTotal - dup.length;
+    const okData = contarComData_(depois) === antesComData - dupComData;
+    if (!okTotal || !okData) {
+      restaurarDeBackup_(nomeBackup);
+      return { success: false, message: `A conferência falhou (linhas: ${depois.length}/${antesTotal - dup.length}, com data: ${contarComData_(depois)}/${antesComData - dupComData}). A base foi restaurada do backup "${nomeBackup}" e nada mudou.` };
     }
     gerarAnaliseEGraficos();
-    return { success: true, removidos: dup.size, backup: nomeBackup,
-      message: `${dup.size} registros duplicados removidos. Backup da base anterior na aba oculta "${nomeBackup}".` };
+    return { success: true, removidos: dup.length, backup: nomeBackup,
+      message: `${dup.length} registros duplicados removidos e conferidos. Backup da base anterior na aba oculta "${nomeBackup}".` };
   } finally {
     lock.releaseLock();
   }
+}
+
+/** Copia o conteúdo de uma aba de backup de volta para a Base_Historica (cópia direta de células, sem regravar valores). */
+function restaurarDeBackup_(nomeBackup) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const bk = ss.getSheetByName(nomeBackup);
+  if (!bk) throw new Error('Backup não encontrado: ' + nomeBackup);
+  const sh = ss.getSheetByName('Base_Historica');
+  const linhasBk = bk.getLastRow(), colunas = CABECALHOS_BASE.length;
+  if (sh.getMaxRows() < linhasBk) sh.insertRowsAfter(sh.getMaxRows(), linhasBk - sh.getMaxRows());
+  sh.getRange(1, 1, sh.getMaxRows(), colunas).clearContent();
+  bk.getRange(1, 1, linhasBk, colunas).copyTo(sh.getRange(1, 1, linhasBk, colunas), SpreadsheetApp.CopyPasteType.PASTE_NORMAL, false);
+  SpreadsheetApp.flush();
+  return linhasBk - 1;
+}
+
+/** Backups disponíveis (mais recentes primeiro). */
+function listarBackupsBase() {
+  exigirDono_();
+  const tz = Session.getScriptTimeZone();
+  return SpreadsheetApp.getActiveSpreadsheet().getSheets()
+    .map(s => s.getName()).filter(n => /^Backup_Base_\d{8}_\d{4,6}$/.test(n)).sort().reverse()
+    .map(n => {
+      const m = n.match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})/);
+      return { nome: n, quando: `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` };
+    });
+}
+
+/** Restaura a Base_Historica a partir de um backup (antes, guarda a base atual em outro backup). */
+function restaurarBackupBase(nomeBackup) {
+  exigirDono_();
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(30000)) return { success: false, message: 'Outra operação em andamento na base. Tente de novo.' };
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss.getSheetByName(nomeBackup)) return { success: false, message: 'Backup não encontrado: ' + nomeBackup };
+    const atual = 'Backup_Base_' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd_HHmmss');
+    ss.getSheetByName('Base_Historica').copyTo(ss).setName(atual).hideSheet();
+    const n = restaurarDeBackup_(nomeBackup);
+    gerarAnaliseEGraficos();
+    return { success: true, message: `Base restaurada do backup "${nomeBackup}" (${n.toLocaleString('pt-BR')} linhas). A base de antes da restauração ficou guardada em "${atual}".` };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Situação da base: duplicados, linhas sem data e backups. */
+function analisarDuplicados() {
+  exigirDono_();
+  const { linhas } = lerBase_();
+  const dup = encontrarDuplicados_(linhas);
+  const porModulo = {};
+  dup.forEach(i => { const m = String(linhas[i][4] || '—'); porModulo[m] = (porModulo[m] || 0) + 1; });
+  const preenchidas = linhas.filter(r => r[1] || r[10]);
+  const semData = preenchidas.length - contarComData_(preenchidas);
+  return { total: linhas.length, duplicados: dup.length, porModulo: porModulo, semData: semData, backups: listarBackupsBase() };
 }
 
 // ============================================================
@@ -496,11 +567,12 @@ function getDadosDashboard() {
   const base = ss.getSheetByName('Base_Historica');
   const tz = Session.getScriptTimeZone();
   const linhas = [];
-  let duplicados = 0;
+  let duplicados = 0, semData = 0;
 
   if (base && base.getLastRow() > 1) {
     const data = base.getRange(2, 1, base.getLastRow() - 1, CABECALHOS_BASE.length).getValues();
     duplicados = encontrarDuplicados_(data).length;
+    semData = data.filter(r => (r[1] || r[10]) && !(r[0] instanceof Date) && !parseData_(r[0])).length;
     data.forEach(r => {
       const d = r[0] instanceof Date ? r[0] : parseData_(r[0]);
       if (!d) return;
@@ -534,7 +606,7 @@ function getDadosDashboard() {
   let ultima = null;
   try { ultima = JSON.parse(PropertiesService.getDocumentProperties().getProperty('ULTIMA_IMPORTACAO') || 'null'); } catch (e) { ultima = null; }
 
-  return JSON.stringify({ linhas: linhas, plano: plano, acoes: acoes, ultimaImportacao: ultima, duplicados: duplicados, geradoEm: new Date().toISOString() });
+  return JSON.stringify({ linhas: linhas, plano: plano, acoes: acoes, ultimaImportacao: ultima, duplicados: duplicados, semData: semData, geradoEm: new Date().toISOString() });
 }
 
 // 2. RECONSTRÓI A ABA ANALISE_QUALI COM O MESMO NOME DE COLUNA ("Módulo / Produto")

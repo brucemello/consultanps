@@ -130,4 +130,11 @@ t('serial do Excel vira a hora exata (arredonda ao segundo)', () => {
   assert.deepStrictEqual([d.getDate(), d.getMonth(), d.getHours(), d.getMinutes(), d.getSeconds()], [31, 6, 13, 11, 52]);
 });
 
+t('linhas sem data não viram falsos duplicados; faixas contíguas para apagar', () => {
+  const L = (data, razao) => [data, 'Cancelado', 'BR', 'Protheus', 'SIGAFIN', '', '', '', '', 'Externo', razao, '', '', '', ''];
+  assert.deepStrictEqual(run(`encontrarDuplicados_([${JSON.stringify(L('', 'MITRA'))}, ${JSON.stringify(L('', 'MITRA'))}, ${JSON.stringify(L('', 'MITRA'))}])`), []);
+  assert.deepStrictEqual(run('faixasContiguas_([7, 2, 3, 4, 9, 10])'), [[2, 3], [7, 1], [9, 2]]);
+  assert.strictEqual(run(`contarComData_([${JSON.stringify(L('', 'A'))}, ${JSON.stringify(L('01/02/2026 10:00:00', 'B'))}])`), 1);
+});
+
 console.log(`nps.test.js: ${ok} testes ok`);

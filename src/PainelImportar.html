@@ -134,6 +134,11 @@
 @keyframes v-imp-spin { to { transform: rotate(360deg); } }
 #v-imp .base-msg { font-size: 13px; color: var(--muted); line-height: 1.5; }
 #v-imp .base-msg .alert { margin: 8px 0 0; }
+#v-imp .bk { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+#v-imp .bk b { display: block; margin-bottom: 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+#v-imp .bk-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+#v-imp .bk-row:first-of-type { border-top: none; }
+#v-imp .bk-btn { padding: 6px 10px; font-size: 12px; }
 #v-imp .hidden { display: none !important; }
 @media (max-width: 720px) {#v-imp .hero { flex-direction: column; align-items: flex-start; }
 #v-imp .steps, #v-imp .stats { grid-template-columns: 1fr 1fr; }
@@ -309,23 +314,47 @@
     const b = $('btnVerificar'); b.disabled = true; b.textContent = 'Verificando…';
     google.script.run.withSuccessHandler(r => {
       b.disabled = false; b.textContent = 'Verificar duplicados';
-      if (!r.duplicados) { $('baseMsg').innerHTML = `<div class="alert ok">✅ Nenhum duplicado em ${r.total.toLocaleString('pt-BR')} registros.</div>`; return; }
-      const mods = Object.keys(r.porModulo).map(m => `${m}: ${r.porModulo[m].toLocaleString('pt-BR')}`).join(' · ');
-      $('baseMsg').innerHTML = `<div class="alert warn">⚠️ <span><b>${r.duplicados.toLocaleString('pt-BR')}</b> registros duplicados em ${r.total.toLocaleString('pt-BR')} (${mods}). Eles inflam abordagens, respostas e alteram o NPS.</span></div>
-        <div class="actions"><button class="btn btn-primary" id="i-btnLimpar">Remover duplicados (cria backup)</button></div>`;
-      $('btnLimpar').onclick = limparBase;
+      const n = x => x.toLocaleString('pt-BR');
+      let html = '';
+      if (r.semData) {
+        html += `<div class="alert err">⚠️ <span><b>${n(r.semData)}</b> linhas estão sem data e ficam fora das contas. Restaure o backup mais recente feito antes do problema e depois remova os duplicados.</span></div>`;
+      }
+      if (r.duplicados) {
+        const mods = Object.keys(r.porModulo).map(m => `${m}: ${n(r.porModulo[m])}`).join(' · ');
+        html += `<div class="alert warn">⚠️ <span><b>${n(r.duplicados)}</b> registros duplicados em ${n(r.total)} (${mods}). Eles inflam abordagens, respostas e alteram o NPS.</span></div>`;
+      }
+      if (!r.semData && !r.duplicados) html += `<div class="alert ok">✅ Base íntegra: ${n(r.total)} registros, nenhum duplicado e nenhuma linha sem data.</div>`;
+      const acoes = [];
+      if (r.duplicados && !r.semData) acoes.push(`<button class="btn btn-primary" id="i-btnLimpar">Remover duplicados (cria backup)</button>`);
+      if (r.backups && r.backups.length) {
+        html += `<div class="bk"><b>Backups da base</b>${r.backups.slice(0, 5).map(x =>
+          `<div class="bk-row"><span>${x.quando}</span><button class="btn btn-light bk-btn" data-nome="${x.nome}">Restaurar este</button></div>`).join('')}</div>`;
+      }
+      $('baseMsg').innerHTML = html + (acoes.length ? `<div class="actions">${acoes.join('')}</div>` : '');
+      if ($('btnLimpar')) $('btnLimpar').onclick = limparBase;
+      ROOT.querySelectorAll('.bk-btn').forEach(el => el.onclick = () => restaurar(el.dataset.nome, el));
     }).withFailureHandler(e => { b.disabled = false; b.textContent = 'Verificar duplicados'; $('baseMsg').innerHTML = `<div class="alert err">❌ ${e.message}</div>`; }).analisarDuplicados();
   }
+  function restaurar(nome, el) {
+    if (!confirm(`Restaurar a Base Histórica a partir do backup "${nome}"?\n\nA base atual também é guardada em um backup antes.`)) return;
+    el.disabled = true; el.innerHTML = '<span class="spinner" style="border-color:#cbd5e1;border-top-color:#2563eb"></span> Restaurando…';
+    google.script.run.withSuccessHandler(r => {
+      recarregarTudo();
+      $('baseMsg').innerHTML = `<div class="alert ${r.success ? 'ok' : 'err'}">${r.success ? '✅' : '❌'} ${r.message}</div>`;
+      if (r.success) setTimeout(verificarBase, 600);
+    }).withFailureHandler(e => { el.disabled = false; el.textContent = 'Restaurar este'; $('baseMsg').innerHTML = `<div class="alert err">❌ ${e.message}</div>`; }).restaurarBackupBase(nome);
+  }
+  function recarregarTudo() {
+    PAINEL.modulos.dash && PAINEL.modulos.dash.recarregar();
+    PAINEL.modulos.env && PAINEL.modulos.env.invalidar();
+    PAINEL.modulos.auto && PAINEL.modulos.auto.invalidar();
+  }
   function limparBase() {
-    if (!confirm('Remover os registros duplicados da Base Histórica?\n\nAntes, a base atual é copiada para uma aba de backup oculta.')) return;
-    const b = $('btnLimpar'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> Removendo e recalculando…';
+    if (!confirm('Remover os registros duplicados da Base Histórica?\n\nAntes, a base atual é copiada para uma aba de backup oculta. Só as linhas duplicadas são apagadas, e o resultado é conferido.')) return;
+    const b = $('btnLimpar'); b.disabled = true; b.innerHTML = '<span class="spinner"></span> Removendo e conferindo…';
     google.script.run.withSuccessHandler(r => {
       $('baseMsg').innerHTML = `<div class="alert ${r.success ? 'ok' : 'err'}">${r.success ? '✅' : '❌'} ${r.message}</div>`;
-      if (r.success && r.removidos) {
-        PAINEL.modulos.dash && PAINEL.modulos.dash.recarregar();
-        PAINEL.modulos.env && PAINEL.modulos.env.invalidar();
-        PAINEL.modulos.auto && PAINEL.modulos.auto.invalidar();
-      }
+      if (r.success && r.removidos) recarregarTudo();
     }).withFailureHandler(e => { $('baseMsg').innerHTML = `<div class="alert err">❌ ${e.message}</div>`; }).removerDuplicadosBase();
   }
   $('btnVerificar').addEventListener('click', verificarBase);

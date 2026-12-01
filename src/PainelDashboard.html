@@ -19,7 +19,7 @@
 
 <main>
   <div class="dupbar hidden" id="d-dupbar">
-    <span>⚠️ <b id="d-dupN"></b> registros duplicados na base — os números abaixo estão inflados.</span>
+    <span id="d-dupTxt"></span>
     <button class="dupbtn" id="d-dupBtn">Corrigir agora</button>
   </div>
   <div class="filterbar">
@@ -282,8 +282,11 @@
     google.script.run
       .withSuccessHandler(json => {
         DB = preparar(JSON.parse(json)); iniciarFiltros(); render(); $('loading').classList.add('hidden'); PAINEL.ultimaImportacao(DB.ultima);
-        $('dupbar').classList.toggle('hidden', !DB.duplicados);
-        $('dupN').textContent = DB.duplicados.toLocaleString('pt-BR');
+        $('dupbar').classList.toggle('hidden', !DB.duplicados && !DB.semData);
+        $('dupTxt').innerHTML = DB.semData
+          ? `⚠️ <b>${DB.semData.toLocaleString('pt-BR')}</b> linhas da base estão sem data e ficam fora das contas — restaure o backup.`
+          : `⚠️ <b>${DB.duplicados.toLocaleString('pt-BR')}</b> registros duplicados na base — os números abaixo estão inflados.`;
+        $('dupBtn').textContent = DB.semData ? 'Recuperar base' : 'Corrigir agora';
         $('dupBtn').classList.toggle('hidden', !!CTX.leitura);
       })
       .withFailureHandler(err => { $('loading').innerHTML = `<div class="box">Não foi possível carregar os dados.<br><span class="muted">${esc(err.message)}</span></div>`; })
@@ -299,7 +302,7 @@
       nota: r[5], cl: r[6], razao: r[7], com: r[8], pil: r[9]
     }));
     const plano = raw.plano.map(p => ({ id: p[0], mes: p[1], mod: p[2], causa: p[3], area: p[4], acao: p[5], prazo: p[6], status: p[7] }));
-    return { linhas, plano, ultima: raw.ultimaImportacao, duplicados: raw.duplicados || 0 };
+    return { linhas, plano, ultima: raw.ultimaImportacao, duplicados: raw.duplicados || 0, semData: raw.semData || 0 };
   }
 
   // ---------- filtros ----------
